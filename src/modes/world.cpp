@@ -17,6 +17,7 @@
 //  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "modes/world.hpp"
+#include "ai/neural/neural_ai_manager.hpp"
 
 #include "audio/music_manager.hpp"
 #include "audio/sfx_base.hpp"
@@ -86,6 +87,7 @@
 
 #include <IrrlichtDevice.h>
 #include <ISceneManager.h>
+#include <chrono>
 
 World* World::m_world[PT_COUNT];
 
@@ -306,6 +308,14 @@ void World::init()
     for (unsigned int i = 0; i < kart_amount; i++)
         initTeamArrows(m_karts[i].get());
 
+    if (m_process_type == PT_MAIN && AnimalKart::NeuralAI::NeuralAIManager::get())
+    {
+        AnimalKart::NeuralAI::NeuralAIManager::get()->onRaceStart(
+            track->getIdent(),
+            RaceManager::get()->getMinorModeName(),
+            static_cast<int>(RaceManager::get()->getDifficulty()));
+    }
+
     main_loop->renderGUI(7300);
 }   // init
 
@@ -443,6 +453,16 @@ void World::reset(bool restart)
     if (m_process_type == PT_MAIN)
         irr_driver->reset();
     m_unfair_team = false;
+
+    if (restart && m_process_type == PT_MAIN && AnimalKart::NeuralAI::NeuralAIManager::get())
+    {
+        AnimalKart::NeuralAI::NeuralAIManager* nm = AnimalKart::NeuralAI::NeuralAIManager::get();
+        nm->onRaceEnd();
+        const Track* trk = Track::getCurrentTrack();
+        nm->onRaceStart(trk ? trk->getIdent() : RaceManager::get()->getTrackName(),
+                        RaceManager::get()->getMinorModeName(),
+                        static_cast<int>(RaceManager::get()->getDifficulty()));
+    }
 }   // reset
 
 //-----------------------------------------------------------------------------
@@ -619,6 +639,10 @@ Controller* World::loadAIController(AbstractKart* kart)
 //-----------------------------------------------------------------------------
 World::~World()
 {
+    if (m_process_type == PT_MAIN && AnimalKart::NeuralAI::NeuralAIManager::get())
+    {
+        AnimalKart::NeuralAI::NeuralAIManager::get()->onRaceEnd();
+    }
     if (m_process_type == PT_MAIN)
     {
         material_manager->unloadAllTextures();
@@ -1216,7 +1240,16 @@ void World::update(int ticks)
     PROFILER_POP_CPU_MARKER();
 
     PROFILER_PUSH_CPU_MARKER("World::update (physics)", 0xa0, 0x7F, 0x00);
-    Physics::get()->update(ticks);
+    {
+        const auto phys_t0 = std::chrono::steady_clock::now();
+        Physics::get()->update(ticks);
+        if (m_process_type == PT_MAIN && AnimalKart::NeuralAI::NeuralAIManager::get())
+        {
+            const double phys_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - phys_t0).count();
+            AnimalKart::NeuralAI::NeuralAIManager::get()->getProfiler().addPhysicsTimeMs(phys_ms);
+        }
+    }
     PROFILER_POP_CPU_MARKER();
 
     PROFILER_POP_CPU_MARKER();
@@ -1464,6 +1497,11 @@ void World::eliminateKart(int kart_id, bool notify_of_elimination)
     // over all karts, use RaceManager::get()->getNumKarts() instead!
     kart->eliminate();
     m_eliminated_karts++;
+    if (m_process_type == PT_MAIN && AnimalKart::NeuralAI::NeuralAIManager::get())
+    {
+        AnimalKart::NeuralAI::NeuralAIManager::get()->onKartEliminated(
+            static_cast<uint32_t>(kart_id));
+    }
 
 }   // eliminateKart
 

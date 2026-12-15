@@ -1,0 +1,17 @@
+{
+  "enabled": true,
+  "execution_mode": "hybrid_async",
+  "device": "CPU",
+  "fallback_device": "CPU",
+  "decision_frequency_hz": 20,
+  "maximum_prediction_age_ms": 100,
+  "maximum_pending_batches": 1,
+  "batch_inference": true,
+  "precision": "FP32",
+  "inference_threads": 0,
+  "scheduled_classical_interval_ticks": 4,
+  "max_batch_size": 32,
+  "telemetry_enabled": false,
+  "profiling_enabled": false,
+  "classical_fallback": true
+}

@@ -23,6 +23,7 @@ endif()
 
 option(SERVER_ONLY "Create a server only (i.e. no graphics or sound)" OFF)
 option(CHECK_ASSETS "Check if assets are installed in ../stk-assets" ON)
+option(ENABLE_OPENVINO_AI "Enable OpenVINO neural opponent AI" OFF)
 option(USE_SYSTEM_ANGELSCRIPT "Use system angelscript instead of built-in angelscript. If you enable this option, make sure to use a compatible version." OFF)
 option(USE_SYSTEM_ENET "Use system ENet instead of the built-in version, when available." ON)
 option(USE_SYSTEM_MCPP "Use system mcpp instead of the built-in version, when available." ON)
@@ -529,6 +530,7 @@ endif()
 
 # Provides list of source and header files (STK_SOURCES and STK_HEADERS)
 include(sources.cmake)
+list(REMOVE_ITEM STK_SOURCES "src/ai/neural/openvino_backend.cpp")
 
 if (USE_APPLE_NETWORK_LIBRARIES)
     add_definitions(-DAPPLE_NETWORK_LIBRARIES)
@@ -866,6 +868,22 @@ if(MSVC OR MINGW)
   add_custom_target(stkshaders SOURCES ${STK_SHADERS})
 endif()
 
+if(ENABLE_OPENVINO_AI)
+  find_package(OpenVINO REQUIRED COMPONENTS Runtime)
+  add_library(animalkart_openvino SHARED
+      src/ai/neural/openvino_backend.cpp
+      src/ai/neural/openvino_backend.hpp
+      src/ai/neural/neural_types.hpp
+      src/ai/neural/feature_schema.hpp)
+  target_include_directories(animalkart_openvino PRIVATE ${STK_SOURCE_DIR})
+  target_compile_definitions(animalkart_openvino PRIVATE ENABLE_OPENVINO_AI AK_OV_EXPORTS)
+  target_link_libraries(animalkart_openvino PRIVATE openvino::runtime)
+  set_target_properties(animalkart_openvino PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+  add_dependencies(supertuxkart animalkart_openvino)
+  message(STATUS "AnimalKart OpenVINO neural AI backend enabled (animalkart_openvino)")
+endif()
+
 if(MSVC)
   SET(CMAKE_SHARED_LINKER_FLAGS /MANIFEST:NO)
   add_custom_command(
@@ -948,7 +966,9 @@ install(DIRECTORY ${STK_DATA_DIR} DESTINATION ${STK_INSTALL_DATA_DIR} PATTERN ".
 if(STK_ASSETS_DIR AND CHECK_ASSETS)
   install(DIRECTORY ${STK_ASSETS_DIR} DESTINATION ${STK_INSTALL_DATA_DIR}/data PATTERN ".svn" EXCLUDE PATTERN ".git" EXCLUDE)
 endif()
-install(FILES ${STK_DATA_DIR}/supertuxkart.desktop DESTINATION share/applications)
+if(EXISTS "${STK_DATA_DIR}/supertuxkart.desktop")
+  install(FILES ${STK_DATA_DIR}/supertuxkart.desktop DESTINATION share/applications)
+endif()
 install(FILES data/supertuxkart_16.png DESTINATION share/icons/hicolor/16x16/apps RENAME supertuxkart.png)
 install(FILES data/supertuxkart_32.png DESTINATION share/icons/hicolor/32x32/apps RENAME supertuxkart.png)
 install(FILES data/supertuxkart_48.png DESTINATION share/icons/hicolor/48x48/apps RENAME supertuxkart.png)
@@ -957,7 +977,9 @@ install(FILES data/supertuxkart_128.png DESTINATION share/icons/hicolor/128x128/
 install(FILES data/supertuxkart_256.png DESTINATION share/icons/hicolor/256x256/apps RENAME supertuxkart.png)
 install(FILES data/supertuxkart_512.png DESTINATION share/icons/hicolor/512x512/apps RENAME supertuxkart.png)
 install(FILES data/supertuxkart_1024.png DESTINATION share/icons/hicolor/1024x1024/apps RENAME supertuxkart.png)
-install(FILES data/net.supertuxkart.SuperTuxKart.metainfo.xml DESTINATION share/metainfo)
+if(EXISTS "${PROJECT_SOURCE_DIR}/data/net.supertuxkart.SuperTuxKart.metainfo.xml")
+  install(FILES data/net.supertuxkart.SuperTuxKart.metainfo.xml DESTINATION share/metainfo)
+endif()
 
 if(MINGW)
     install(DIRECTORY ${CMAKE_BINARY_DIR}/bin/ DESTINATION ${STK_INSTALL_BINARY_DIR}

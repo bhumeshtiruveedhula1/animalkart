@@ -236,6 +236,14 @@ private:
           m_point_selection_algorithm;
 
     ItemManager* m_item_manager;
+
+    /** Last base AI speed cap computed from AIProperties. */
+    float m_last_base_speed_cap;
+
+    /** Cached classical planning target for scheduled classical mode. */
+    Vec3  m_cached_classical_aim;
+    int   m_cached_classical_last_node;
+    int   m_classical_schedule_counter;
 #ifdef AI_DEBUG
     /** For skidding debugging: shows the estimated turn shape. */
     ShowCurve **m_curve;

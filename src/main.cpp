@@ -188,6 +188,7 @@ extern "C" {
 #endif
 
 #include <stdexcept>
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include <cstring>
@@ -242,6 +243,7 @@ extern "C" {
 #include "karts/kart_properties.hpp"
 #include "karts/kart_properties_manager.hpp"
 #include "karts/official_karts.hpp"
+#include "ai/neural/neural_ai_manager.hpp"
 #include "modes/cutscene_world.hpp"
 #include "modes/demo_world.hpp"
 #include "network/protocols/connect_to_server.hpp"
@@ -2383,6 +2385,7 @@ int main(int argc, char *argv[])
                                                           "banana.png")    );
 
         //handleCmdLine() needs InitTuxkart() so it can't be called first
+        AnimalKart::NeuralAI::NeuralAIManager::create();
         if (!handleCmdLine(!server_config.empty(), has_parent_process))
             exit(0);
 
@@ -2717,6 +2720,7 @@ static void cleanSuperTuxKart()
 {
 
     delete main_loop;
+    AnimalKart::NeuralAI::NeuralAIManager::destroy();
 
     if(Online::RequestManager::isRunning())
         Online::RequestManager::get()->stopNetworkThread();

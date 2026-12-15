@@ -19,6 +19,10 @@
 //  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "karts/controller/battle_ai.hpp"
+#include "ai/neural/feature_extractor.hpp"
+#include "ai/neural/neural_ai_manager.hpp"
+
+#include <chrono>
 
 #include "items/attachment.hpp"
 #include "items/powerup.hpp"
@@ -26,6 +30,7 @@
 #include "karts/controller/kart_control.hpp"
 #include "karts/controller/spare_tire_ai.hpp"
 #include "modes/three_strikes_battle.hpp"
+#include "modes/free_for_all.hpp"
 #include "tracks/arena_graph.hpp"
 #include "tracks/track.hpp"
 
@@ -65,6 +70,19 @@ BattleAI::~BattleAI()
     irr_driver->removeNode(m_debug_sphere_next);
 #endif
 }   //  ~BattleAI
+
+//-----------------------------------------------------------------------------
+void BattleAI::update(int ticks)
+{
+    const auto ai_t0 = std::chrono::steady_clock::now();
+    ArenaAI::update(ticks);
+    if (auto* neural_mgr = AnimalKart::NeuralAI::NeuralAIManager::get())
+    {
+        const double ai_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - ai_t0).count();
+        neural_mgr->getProfiler().addAIUpdateTimeMs(ai_ms);
+    }
+}   // update
 
 //-----------------------------------------------------------------------------
 /** Find the closest kart around this AI, if consider_difficulty is true, AI
@@ -162,6 +180,70 @@ void BattleAI::findTarget()
     bool consider_difficulty = !find_sta;
     findClosestKart(consider_difficulty, find_sta);
 
+    auto* nm = AnimalKart::NeuralAI::NeuralAIManager::get();
+    const auto eff_mode = nm
+        ? nm->getEffectiveMode(AnimalKart::NeuralAI::PolicyId::BATTLE)
+        : AnimalKart::NeuralAI::ExecutionMode::CLASSICAL;
+    const bool telemetry_on = nm && nm->getTelemetry().isEnabled();
+    const bool need_snapshot = nm &&
+        (telemetry_on ||
+         eff_mode == AnimalKart::NeuralAI::ExecutionMode::SHADOW ||
+         eff_mode == AnimalKart::NeuralAI::ExecutionMode::NEURAL_SYNCHRONOUS ||
+         eff_mode == AnimalKart::NeuralAI::ExecutionMode::HYBRID_ASYNCHRONOUS);
+
+    AnimalKart::NeuralAI::OpponentSnapshot snapshot;
+    bool snapshot_ok = false;
+    if (need_snapshot)
+    {
+        const auto ext_t0 = std::chrono::steady_clock::now();
+        AnimalKart::NeuralAI::BattleFeatureContext bctx;
+        bctx.kart            = m_kart;
+        bctx.world           = m_world;
+        bctx.item_manager    = m_item_manager;
+        bctx.graph           = m_graph;
+        bctx.closest_kart    = m_closest_kart;
+        bctx.current_node    = getCurrentNode();
+        bctx.is_three_strikes = (m_tsb_world != NULL);
+        if (m_tsb_world)
+            bctx.lives_or_score = m_tsb_world->getKartLife(m_kart->getWorldKartId());
+        else if (FreeForAll* ffa = dynamic_cast<FreeForAll*>(m_world))
+            bctx.lives_or_score = ffa->getKartScore(m_kart->getWorldKartId());
+        else
+            bctx.lives_or_score = 0;
+        bctx.race_generation = nm->getRaceGeneration();
+        bctx.simulation_tick = m_world ? m_world->getTicksSinceStart() : 0;
+
+        snapshot_ok = AnimalKart::NeuralAI::FeatureExtractor::extractBattleSnapshot(
+            bctx, &snapshot);
+
+        const double ext_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - ext_t0).count();
+        nm->getProfiler().addFeatureExtractionTimeMs(ext_ms);
+    }
+
+    if (nm && snapshot_ok &&
+        (eff_mode == AnimalKart::NeuralAI::ExecutionMode::HYBRID_ASYNCHRONOUS ||
+         eff_mode == AnimalKart::NeuralAI::ExecutionMode::NEURAL_SYNCHRONOUS) &&
+        !telemetry_on)
+    {
+        AnimalKart::NeuralAI::ValidatedDecision decision;
+        if (nm->evaluateDecision(snapshot, &decision))
+        {
+            m_target_point = Vec3(decision.target_candidate.world_x,
+                                  decision.target_candidate.world_y,
+                                  decision.target_candidate.world_z);
+            m_target_node  = decision.target_candidate.graph_node;
+            return;
+        }
+    }
+
+    if (eff_mode == AnimalKart::NeuralAI::ExecutionMode::SHADOW && nm && snapshot_ok)
+    {
+        AnimalKart::NeuralAI::ValidatedDecision shadow_dec;
+        nm->evaluateDecision(snapshot, &shadow_dec);
+    }
+
+    const auto cls_t0 = std::chrono::steady_clock::now();
     // Find a suitable target to drive to, either powerup or kart
     if (m_kart->getPowerup()->getType() == PowerupManager::POWERUP_NOTHING &&
         m_kart->getAttachment()->getType() != Attachment::ATTACH_SWATTER &&
@@ -171,6 +253,36 @@ void BattleAI::findTarget()
     {
         m_target_point = m_closest_kart_point;
         m_target_node  = m_closest_kart_node;
+    }
+    if (nm)
+    {
+        const double cls_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - cls_t0).count();
+        nm->getProfiler().addClassicalPlanningTimeMs(cls_ms);
+    }
+
+    if (telemetry_on && nm && snapshot_ok)
+    {
+        AnimalKart::NeuralAI::TelemetryRecord rec;
+        rec.race_id            = nm->getCurrentRaceId();
+        rec.race_generation    = snapshot.race_generation;
+        rec.simulation_tick    = snapshot.simulation_tick;
+        rec.kart_id            = snapshot.kart_id;
+        rec.track_id           = nm->getCurrentTrackId();
+        rec.gameplay_mode      = nm->getCurrentModeName();
+        rec.policy_name        = "battle";
+        rec.difficulty         = snapshot.difficulty;
+        rec.schema_version     = snapshot.schema_version;
+        rec.features           = snapshot.features;
+        rec.candidates         = snapshot.candidates;
+        rec.candidate_validity = snapshot.candidate_mask;
+        rec.expert_nav_label   =
+            AnimalKart::NeuralAI::FeatureExtractor::matchExpertTargetToCandidate(
+                m_kart, m_target_point, snapshot.candidates);
+        rec.expert_speed_target  = 1.0f;
+        rec.expert_speed_valid   = false;
+        rec.training_label_valid = true;
+        nm->getTelemetry().enqueueRecord(rec);
     }
 }   // findTarget
 

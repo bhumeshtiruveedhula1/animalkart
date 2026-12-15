@@ -20,6 +20,11 @@
 
 
 #include "karts/controller/skidding_ai.hpp"
+#include "ai/neural/feature_extractor.hpp"
+#include "ai/neural/neural_ai_manager.hpp"
+
+#include <algorithm>
+#include <chrono>
 
 #ifdef AI_DEBUG
 #  include "graphics/irr_driver.hpp"
@@ -179,6 +184,10 @@ void SkiddingAI::reset()
     m_skid_probability_state     = SKID_PROBAB_NOT_YET;
     m_last_item_random           = NULL;
     m_burster                    = false;
+    m_last_base_speed_cap        = 1.0f;
+    m_cached_classical_aim       = Vec3(0, 0, 0);
+    m_cached_classical_last_node = Graph::UNKNOWN_SECTOR;
+    m_classical_schedule_counter = 0;
 
     AIBaseLapController::reset();
     m_track_node               = Graph::UNKNOWN_SECTOR;
@@ -224,6 +233,7 @@ unsigned int SkiddingAI::getNextSector(unsigned int index)
  */
 void SkiddingAI::update(int ticks)
 {
+    const auto ai_t0 = std::chrono::steady_clock::now();
     float dt = stk_config->ticks2Time(ticks);
 
     // Clear stored items if they were deleted (for example a switched nitro)
@@ -336,6 +346,7 @@ void SkiddingAI::update(int ticks)
             position_among_ai = 1;
         float speed_cap = m_ai_properties->getSpeedCap(m_distance_to_player,
             position_among_ai, num_ai);
+        m_last_base_speed_cap = speed_cap;
         m_kart->setSlowdown(MaxSpeed::MS_DECREASE_AI,
             speed_cap, /*fade_in_time*/0);
     }
@@ -356,6 +367,13 @@ void SkiddingAI::update(int ticks)
 
     /*And obviously general kart stuff*/
     AIBaseLapController::update(ticks);
+
+    if (auto* neural_mgr = AnimalKart::NeuralAI::NeuralAIManager::get())
+    {
+        const double ai_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - ai_t0).count();
+        neural_mgr->getProfiler().addAIUpdateTimeMs(ai_ms);
+    }
 }   // update
 
 //-----------------------------------------------------------------------------
@@ -469,12 +487,152 @@ void SkiddingAI::handleSteering(float dt)
         Vec3 aim_point;
         int last_node = Graph::UNKNOWN_SECTOR;
 
-        switch(m_point_selection_algorithm)
+        auto runClassicalPlanner = [&]()
         {
-        case PSA_NEW:    findNonCrashingPointNew(&aim_point, &last_node);
-                         break;
-        case PSA_DEFAULT:findNonCrashingPoint(&aim_point, &last_node);
-                         break;
+            const auto cls_t0 = std::chrono::steady_clock::now();
+            switch(m_point_selection_algorithm)
+            {
+            case PSA_NEW:    findNonCrashingPointNew(&aim_point, &last_node);
+                             break;
+            case PSA_DEFAULT:findNonCrashingPoint(&aim_point, &last_node);
+                             break;
+            }
+            if (auto* nm = AnimalKart::NeuralAI::NeuralAIManager::get())
+            {
+                const double cls_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - cls_t0).count();
+                nm->getProfiler().addClassicalPlanningTimeMs(cls_ms);
+            }
+        };
+
+        auto* nm = AnimalKart::NeuralAI::NeuralAIManager::get();
+        const auto eff_mode = nm
+            ? nm->getEffectiveMode(AnimalKart::NeuralAI::PolicyId::RACING)
+            : AnimalKart::NeuralAI::ExecutionMode::CLASSICAL;
+        const bool telemetry_on = nm && nm->getTelemetry().isEnabled();
+        const bool need_snapshot = nm &&
+            (telemetry_on ||
+             eff_mode == AnimalKart::NeuralAI::ExecutionMode::SHADOW ||
+             eff_mode == AnimalKart::NeuralAI::ExecutionMode::NEURAL_SYNCHRONOUS ||
+             eff_mode == AnimalKart::NeuralAI::ExecutionMode::HYBRID_ASYNCHRONOUS);
+
+        AnimalKart::NeuralAI::OpponentSnapshot snapshot;
+        bool snapshot_ok = false;
+        const float safe_turn_speed =
+            m_kart->getSpeedForTurnRadius(m_current_curve_radius) * 1.5f;
+
+        if (need_snapshot)
+        {
+            const auto ext_t0 = std::chrono::steady_clock::now();
+            AnimalKart::NeuralAI::RacingFeatureContext rctx;
+            rctx.kart                    = m_kart;
+            rctx.world                   = m_world;
+            rctx.item_manager            = m_item_manager;
+            rctx.next_node_index         = &m_next_node_index;
+            rctx.successor_index         = &m_successor_index;
+            rctx.track_node              = m_track_node;
+            rctx.current_track_direction = static_cast<int>(m_current_track_direction);
+            rctx.current_curve_radius    = m_current_curve_radius;
+            rctx.safe_turn_speed         = safe_turn_speed;
+            rctx.distance_to_center      = side_dist;
+            rctx.distance_leader         = m_distance_leader;
+            rctx.road_crash              = m_crashes.m_road;
+            rctx.kart_crash              = (m_crashes.m_kart != -1);
+            rctx.is_ftl_mode             = RaceManager::get()->isFollowMode();
+            rctx.race_generation         = nm->getRaceGeneration();
+            rctx.simulation_tick         = m_world ? m_world->getTicksSinceStart() : 0;
+
+            snapshot_ok = AnimalKart::NeuralAI::FeatureExtractor::extractRacingSnapshot(
+                rctx, &snapshot);
+
+            const double ext_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - ext_t0).count();
+            nm->getProfiler().addFeatureExtractionTimeMs(ext_ms);
+        }
+
+        bool used_neural_candidate = false;
+        if (nm && snapshot_ok &&
+            (eff_mode == AnimalKart::NeuralAI::ExecutionMode::HYBRID_ASYNCHRONOUS ||
+             eff_mode == AnimalKart::NeuralAI::ExecutionMode::NEURAL_SYNCHRONOUS) &&
+            !telemetry_on)
+        {
+            AnimalKart::NeuralAI::ValidatedDecision decision;
+            if (nm->evaluateDecision(snapshot, &decision))
+            {
+                aim_point = Vec3(decision.target_candidate.world_x,
+                                 decision.target_candidate.world_y,
+                                 decision.target_candidate.world_z);
+                last_node = decision.target_candidate.graph_node;
+                used_neural_candidate = true;
+
+                if (!m_enabled_network_ai && decision.apply_speed_recommendation)
+                {
+                    const float capped = std::min(m_last_base_speed_cap,
+                                                  decision.recommended_speed_ratio);
+                    m_kart->setSlowdown(MaxSpeed::MS_DECREASE_AI, capped, 0);
+                }
+            }
+        }
+
+        if (!used_neural_candidate)
+        {
+            if (eff_mode == AnimalKart::NeuralAI::ExecutionMode::SHADOW && nm && snapshot_ok)
+            {
+                AnimalKart::NeuralAI::ValidatedDecision shadow_dec;
+                nm->evaluateDecision(snapshot, &shadow_dec);
+            }
+
+            if (eff_mode == AnimalKart::NeuralAI::ExecutionMode::CLASSICAL_SCHEDULED &&
+                nm && !telemetry_on)
+            {
+                const int interval = std::max(
+                    1, nm->getConfig().scheduled_classical_interval_ticks);
+                if (m_cached_classical_last_node == Graph::UNKNOWN_SECTOR ||
+                    (m_classical_schedule_counter % interval) == 0)
+                {
+                    runClassicalPlanner();
+                    m_cached_classical_aim = aim_point;
+                    m_cached_classical_last_node = last_node;
+                }
+                else
+                {
+                    aim_point = m_cached_classical_aim;
+                    last_node = m_cached_classical_last_node;
+                }
+                ++m_classical_schedule_counter;
+            }
+            else
+            {
+                runClassicalPlanner();
+            }
+
+            if (telemetry_on && nm && snapshot_ok)
+            {
+                AnimalKart::NeuralAI::TelemetryRecord rec;
+                rec.race_id          = nm->getCurrentRaceId();
+                rec.race_generation  = snapshot.race_generation;
+                rec.simulation_tick  = snapshot.simulation_tick;
+                rec.kart_id          = snapshot.kart_id;
+                rec.track_id         = nm->getCurrentTrackId();
+                rec.gameplay_mode    = nm->getCurrentModeName();
+                rec.policy_name      = "racing";
+                rec.difficulty       = snapshot.difficulty;
+                rec.schema_version   = snapshot.schema_version;
+                rec.features         = snapshot.features;
+                rec.candidates       = snapshot.candidates;
+                rec.candidate_validity = snapshot.candidate_mask;
+                rec.expert_nav_label =
+                    AnimalKart::NeuralAI::FeatureExtractor::matchExpertTargetToCandidate(
+                        m_kart, aim_point, snapshot.candidates);
+
+                const float max_spd = std::max(1.0f, m_kart->getCurrentMaxSpeed());
+                const float bounded_spd = std::min(safe_turn_speed, max_spd);
+                rec.expert_speed_target = std::max(
+                    0.25f, std::min(1.0f, bounded_spd / max_spd));
+                rec.expert_speed_valid   = true;
+                rec.training_label_valid = true;
+                nm->getTelemetry().enqueueRecord(rec);
+            }
         }
 #ifdef AI_DEBUG
         m_debug_sphere[m_point_selection_algorithm]->setPosition(aim_point.toIrrVector());

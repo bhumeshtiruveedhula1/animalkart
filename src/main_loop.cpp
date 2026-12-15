@@ -18,6 +18,7 @@
 //  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "main_loop.hpp"
+#include "ai/neural/neural_ai_manager.hpp"
 
 #ifdef MOBILE_STK
 #include "addons/addons_manager.hpp"
@@ -59,6 +60,7 @@
 #include "utils/translation.hpp"
 #include "io/rich_presence.hpp"
 
+#include <chrono>
 #include <thread>
 
 #include <IrrlichtDevice.h>
@@ -456,6 +458,8 @@ void MainLoop::run()
 
         PROFILER_PUSH_CPU_MARKER("Main loop", 0xFF, 0x00, 0xF7);
         TimePoint frame_start = std::chrono::steady_clock::now();
+        if (auto* neural_mgr = AnimalKart::NeuralAI::NeuralAIManager::get())
+            neural_mgr->getProfiler().beginFrame();
 
         left_over_time += getLimitedDt();
         int num_steps   = stk_config->time2Ticks(left_over_time);
@@ -571,7 +575,14 @@ void MainLoop::run()
 
                 // Render the previous frame, and also handle all user input.
                 PROFILER_PUSH_CPU_MARKER("IrrDriver update", 0x00, 0x00, 0x7F);
+                TimePoint render_start = std::chrono::steady_clock::now();
                 irr_driver->update(frame_duration);
+                if (auto* neural_mgr = AnimalKart::NeuralAI::NeuralAIManager::get())
+                {
+                    double render_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - render_start).count();
+                    neural_mgr->getProfiler().addRenderingTimeMs(render_ms);
+                }
                 PROFILER_POP_CPU_MARKER();
 
                 PROFILER_PUSH_CPU_MARKER("Input/GUI", 0x7F, 0x00, 0x00);
@@ -735,6 +746,12 @@ void MainLoop::run()
             }
         }
 
+        if (auto* neural_mgr = AnimalKart::NeuralAI::NeuralAIManager::get())
+        {
+            double total_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - frame_start).count();
+            neural_mgr->getProfiler().endFrame(total_ms);
+        }
         PROFILER_POP_CPU_MARKER();   // MainLoop pop
         PROFILER_SYNC_FRAME();
     }  // while !m_abort

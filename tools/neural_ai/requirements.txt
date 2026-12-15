@@ -1,0 +1,8 @@
+# Offline training, export, OpenVINO conversion, quantization, and benchmarking tools.
+# Python is NEVER required at game runtime.
+numpy>=1.24.0
+torch>=2.1.0
+onnx>=1.15.0
+onnxscript>=0.1.0
+openvino>=2024.0.0
+nncf>=2.8.0

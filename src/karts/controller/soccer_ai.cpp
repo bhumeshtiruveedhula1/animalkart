@@ -17,6 +17,10 @@
 //  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "karts/controller/soccer_ai.hpp"
+#include "ai/neural/feature_extractor.hpp"
+#include "ai/neural/neural_ai_manager.hpp"
+
+#include <chrono>
 
 #include "items/attachment.hpp"
 #include "items/powerup.hpp"
@@ -109,6 +113,7 @@ void SoccerAI::reset()
  */
 void SoccerAI::update(int ticks)
 {
+    const auto ai_t0 = std::chrono::steady_clock::now();
 #ifdef BALL_AIM_DEBUG
     Vec3 red = m_world->getBallAimPosition(KART_TEAM_RED);
     Vec3 blue = m_world->getBallAimPosition(KART_TEAM_BLUE);
@@ -126,10 +131,22 @@ void SoccerAI::update(int ticks)
         m_controls->setBrake(false);
         m_controls->setAccel(0.0f);
         AIBaseController::update(ticks);
+        if (auto* neural_mgr = AnimalKart::NeuralAI::NeuralAIManager::get())
+        {
+            const double ai_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - ai_t0).count();
+            neural_mgr->getProfiler().addAIUpdateTimeMs(ai_ms);
+        }
         return;
     }
 
     ArenaAI::update(ticks);
+    if (auto* neural_mgr = AnimalKart::NeuralAI::NeuralAIManager::get())
+    {
+        const double ai_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - ai_t0).count();
+        neural_mgr->getProfiler().addAIUpdateTimeMs(ai_ms);
+    }
 }   // update
 
 //-----------------------------------------------------------------------------
@@ -182,36 +199,137 @@ void SoccerAI::findClosestKart(bool consider_difficulty, bool find_sta)
 void SoccerAI::findTarget()
 {
     findClosestKart(true/*consider_difficulty*/, false/*find_sta*/);
+
+    auto* nm = AnimalKart::NeuralAI::NeuralAIManager::get();
+    const auto eff_mode = nm
+        ? nm->getEffectiveMode(AnimalKart::NeuralAI::PolicyId::SOCCER)
+        : AnimalKart::NeuralAI::ExecutionMode::CLASSICAL;
+    const bool telemetry_on = nm && nm->getTelemetry().isEnabled();
+    const bool need_snapshot = nm &&
+        (telemetry_on ||
+         eff_mode == AnimalKart::NeuralAI::ExecutionMode::SHADOW ||
+         eff_mode == AnimalKart::NeuralAI::ExecutionMode::NEURAL_SYNCHRONOUS ||
+         eff_mode == AnimalKart::NeuralAI::ExecutionMode::HYBRID_ASYNCHRONOUS);
+
+    AnimalKart::NeuralAI::OpponentSnapshot snapshot;
+    bool snapshot_ok = false;
+    if (need_snapshot)
+    {
+        const auto ext_t0 = std::chrono::steady_clock::now();
+        AnimalKart::NeuralAI::SoccerFeatureContext sctx;
+        sctx.kart            = m_kart;
+        sctx.world           = m_world;
+        sctx.item_manager    = m_item_manager;
+        sctx.graph           = m_graph;
+        sctx.current_node    = getCurrentNode();
+        sctx.team            = static_cast<int>(m_cur_team);
+        sctx.opp_team        = static_cast<int>(m_opp_team);
+        sctx.race_generation = nm->getRaceGeneration();
+        sctx.simulation_tick = m_world ? m_world->getTicksSinceStart() : 0;
+
+        snapshot_ok = AnimalKart::NeuralAI::FeatureExtractor::extractSoccerSnapshot(
+            sctx, &snapshot);
+
+        const double ext_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - ext_t0).count();
+        nm->getProfiler().addFeatureExtractionTimeMs(ext_ms);
+    }
+
+    if (nm && snapshot_ok &&
+        (eff_mode == AnimalKart::NeuralAI::ExecutionMode::HYBRID_ASYNCHRONOUS ||
+         eff_mode == AnimalKart::NeuralAI::ExecutionMode::NEURAL_SYNCHRONOUS) &&
+        !telemetry_on)
+    {
+        AnimalKart::NeuralAI::ValidatedDecision decision;
+        if (nm->evaluateDecision(snapshot, &decision))
+        {
+            if (decision.selected_candidate_index == 0 &&
+                m_world->getBallChaser(m_cur_team) == (signed)m_kart->getWorldKartId())
+            {
+                m_target_point = determineBallAimingPosition();
+                m_target_node  = m_world->getBallNode();
+            }
+            else
+            {
+                m_overtake_ball = false;
+                m_chasing_ball  = false;
+                m_target_point  = Vec3(decision.target_candidate.world_x,
+                                       decision.target_candidate.world_y,
+                                       decision.target_candidate.world_z);
+                m_target_node   = decision.target_candidate.graph_node;
+            }
+            return;
+        }
+    }
+
+    if (eff_mode == AnimalKart::NeuralAI::ExecutionMode::SHADOW && nm && snapshot_ok)
+    {
+        AnimalKart::NeuralAI::ValidatedDecision shadow_dec;
+        nm->evaluateDecision(snapshot, &shadow_dec);
+    }
+
+    const auto cls_t0 = std::chrono::steady_clock::now();
     // Check if this AI kart is the one who will chase the ball
     if (m_world->getBallChaser(m_cur_team) == (signed)m_kart->getWorldKartId())
     {
         m_target_point = determineBallAimingPosition();
         m_target_node  = m_world->getBallNode();
-        return;
-    }
-
-    // Always reset this flag,
-    // in case the ball chaser lost the ball somehow
-    m_overtake_ball = false;
-
-    if (m_kart->getPowerup()->getType() == PowerupManager::POWERUP_NOTHING &&
-        m_kart->getAttachment()->getType() != Attachment::ATTACH_SWATTER)
-    {
-        tryCollectItem(&m_target_point , &m_target_node);
-    }
-    else if (m_world->getAttacker(m_cur_team) == (signed)m_kart
-        ->getWorldKartId())
-    {
-        // This AI will attack the other team ball chaser
-        int id = m_world->getBallChaser(m_opp_team);
-        const AbstractKart* kart = m_world->getKart(id);
-        m_target_point = kart->getXYZ();
-        m_target_node  = m_world->getSectorForKart(kart);
     }
     else
     {
-        m_target_point = m_closest_kart_point;
-        m_target_node  = m_closest_kart_node;
+        // Always reset this flag,
+        // in case the ball chaser lost the ball somehow
+        m_overtake_ball = false;
+
+        if (m_kart->getPowerup()->getType() == PowerupManager::POWERUP_NOTHING &&
+            m_kart->getAttachment()->getType() != Attachment::ATTACH_SWATTER)
+        {
+            tryCollectItem(&m_target_point , &m_target_node);
+        }
+        else if (m_world->getAttacker(m_cur_team) == (signed)m_kart
+            ->getWorldKartId())
+        {
+            // This AI will attack the other team ball chaser
+            int id = m_world->getBallChaser(m_opp_team);
+            const AbstractKart* kart = m_world->getKart(id);
+            m_target_point = kart->getXYZ();
+            m_target_node  = m_world->getSectorForKart(kart);
+        }
+        else
+        {
+            m_target_point = m_closest_kart_point;
+            m_target_node  = m_closest_kart_node;
+        }
+    }
+    if (nm)
+    {
+        const double cls_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - cls_t0).count();
+        nm->getProfiler().addClassicalPlanningTimeMs(cls_ms);
+    }
+
+    if (telemetry_on && nm && snapshot_ok)
+    {
+        AnimalKart::NeuralAI::TelemetryRecord rec;
+        rec.race_id            = nm->getCurrentRaceId();
+        rec.race_generation    = snapshot.race_generation;
+        rec.simulation_tick    = snapshot.simulation_tick;
+        rec.kart_id            = snapshot.kart_id;
+        rec.track_id           = nm->getCurrentTrackId();
+        rec.gameplay_mode      = nm->getCurrentModeName();
+        rec.policy_name        = "soccer";
+        rec.difficulty         = snapshot.difficulty;
+        rec.schema_version     = snapshot.schema_version;
+        rec.features           = snapshot.features;
+        rec.candidates         = snapshot.candidates;
+        rec.candidate_validity = snapshot.candidate_mask;
+        rec.expert_nav_label   =
+            AnimalKart::NeuralAI::FeatureExtractor::matchExpertTargetToCandidate(
+                m_kart, m_target_point, snapshot.candidates);
+        rec.expert_speed_target  = 1.0f;
+        rec.expert_speed_valid   = false;
+        rec.training_label_valid = true;
+        nm->getTelemetry().enqueueRecord(rec);
     }
 
 }   // findTarget

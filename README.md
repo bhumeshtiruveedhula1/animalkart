@@ -1,308 +1,412 @@
 # AnimalKart
 
-**A 3D arcade kart racing game featuring animal-themed racers, fast-paced races, track power-ups, nitro boosts, and singleplayer challenges.**
+**Race Beyond the Ordinary.**
 
-AnimalKart offers a streamlined racing experience centered on Story Mode and Singleplayer. Players select a racer and kart, compete against computer-controlled opponents, navigate varied 3D tracks, and use power-ups and nitro strategically to improve their race position.
+AnimalKart is a native 3D arcade kart racing game combining competitive racing, open-world exploration, diverse gameplay challenges and intelligent computer-controlled opponents.
 
-The game is built using a customized open-source C++ and OpenGL racing engine, retaining its established vehicle physics, rendering, track assets, character systems, and audio while introducing the AnimalKart branding and simplified menu experience.
+Built in C++, AnimalKart brings together real-time vehicle physics, interactive environments and a hybrid neural AI architecture designed around Intel OpenVINO for efficient local inference.
 
-> **Technical status:** The game features described here are based on the project description. The team reports OpenVINO integration in opponent AI, but no AnimalKart-specific inference code, model, runtime logs, or benchmarks were supplied for verification. The OpenVINO section therefore documents the intended technical architecture, not a verified completed implementation.
-
-## Table of Contents
-
-- [Game Overview](#game-overview)
-- [Game Modes](#game-modes)
-- [Core Gameplay Features](#core-gameplay-features)
-- [Game Architecture](#game-architecture)
-- [Artificial Intelligence](#artificial-intelligence)
-- [Intel OpenVINO Integration Design](#intel-openvino-integration-design)
-- [Inference Pipeline](#inference-pipeline)
-- [Runtime Reliability and Performance](#runtime-reliability-and-performance)
-- [Intel Hardware](#intel-hardware)
-- [Technical Validation](#technical-validation)
-- [Project Status](#project-status)
-- [Licensing and Attribution](#licensing-and-attribution)
-
-## Game Overview
-
-AnimalKart combines arcade-style driving with competitive racing and approachable gameplay. The experience emphasizes responsive controls, recognizable animal-themed characters, varied track environments, and strategic use of in-race items.
-
-The main menu is intentionally simplified, allowing players to reach the primary game modes without navigating unnecessary options.
-
-| Menu option | Purpose |
-| --- | --- |
-| Story Mode | Explore progression-based racing challenges. |
-| Singleplayer | Start an individual race against computer-controlled opponents. |
-| Profile Selection | Select a player profile. |
-| Quit | Exit the game. |
-
-## Game Modes
-
-### Story Mode
-
-Story Mode provides a progression-oriented racing experience. Players take on challenges, improve their driving skills, and progress through the available content. The mode combines vehicle control, track familiarity, opponent competition, and strategic item usage.
-
-### Singleplayer
-
-Singleplayer provides a direct racing experience against AI-controlled competitors. Players select available racers, karts, tracks, and race settings through the game's selection screens before entering a race.
-
-Both modes use the same core racing engine and preserve the established physics and gameplay mechanics.
-
-## Core Gameplay Features
-
-- **3D arcade racing:** Real-time racing across diverse three-dimensional track environments.
-- **Animal-themed racers:** A selection of characters and karts with distinct visual identities.
-- **Computer-controlled opponents:** Non-player racers that navigate tracks and compete with the player.
-- **Vehicle physics:** Acceleration, braking, steering, collisions, and interactions with the track environment.
-- **Track power-ups:** Collectible racing items that introduce additional strategic decisions.
-- **Nitro boosts:** Temporary speed boosts that reward effective timing and resource management.
-- **Story progression:** Challenge-oriented gameplay with a progression system.
-- **Interactive audio:** Racing sound effects and background audio.
-- **Simplified navigation:** A focused home screen with quick access to the primary game modes.
-
-## Game Architecture
-
-AnimalKart retains the established C++ racing engine architecture. The main systems work together to provide real-time gameplay:
-
-| Component | Responsibility |
-| --- | --- |
-| User interface | Main menu, profile selection, mode selection, and race interface. |
-| Race management | Race state, progression, competitors, and race outcomes. |
-| Vehicle physics | Movement, acceleration, braking, collisions, and track interaction. |
-| Track system | Track geometry, navigation information, and environmental objects. |
-| Opponent AI | Computer-controlled vehicle navigation and racing decisions. |
-| Rendering | Three-dimensional scene rendering using OpenGL. |
-| Audio | Music, vehicle sounds, and gameplay sound effects. |
-
-```text
-                    AnimalKart
-                         |
-               Game and Race Management
-                         |
-       +-----------------+------------------+
-       |                 |                  |
-   Player Input      Opponent AI       Track State
-       |                 |                  |
-       +-----------------+------------------+
-                         |
-                 Vehicle Controls
-                         |
-                  Physics Engine
-                         |
-                Rendering and Audio
-```
-
-## Artificial Intelligence
-
-Computer-controlled racers form an important part of the AnimalKart experience. The existing opponent system is responsible for navigating the racing environment and generating vehicle-control decisions without direct player input.
-
-In a racing game, AI-related decisions may include following the track, selecting steering actions, controlling speed, responding to nearby racers, and determining when to use available racing items. These are different from the physics calculations that actually move vehicles.
-
-The OpenVINO design below targets the machine-learning inference portion of opponent decision-making. It does not replace the physics engine, graphics renderer, or deterministic game rules.
-
-## Intel OpenVINO Integration Design
-
-**Status: implementation and coverage require verification in the AnimalKart source tree.**
-
-Intel OpenVINO is an inference toolkit for deploying trained machine-learning models. The intended AnimalKart integration uses OpenVINO Runtime to evaluate a racing-policy model locally on the Intel processor. Model outputs can then inform the control decisions of AI opponents.
-
-The design places an inference adapter at the opponent-controller boundary. This allows different computer-controlled racers to share an inference backend while maintaining their individual race states. It also allows Story Mode and Singleplayer to reuse the same AI inference mechanism wherever they use the common opponent controller.
-
-OpenVINO does not automatically convert existing rule-based racing AI into machine-learning AI. A compatible model, defined input and output contracts, and an explicit connection to the opponent control path are required.
-
-### Proposed AI Coverage
-
-| AI area | Intended OpenVINO role |
-| --- | --- |
-| Opponent steering | Infer steering adjustments using track and vehicle features. |
-| Acceleration and braking | Predict appropriate speed-control actions. |
-| Track navigation | Use track-relative features to inform driving decisions. |
-| Nearby racers | Account for relative competitor position and movement. |
-| Obstacle response | Use obstacle information when available to the model. |
-| Overtaking | Inform tactical decisions if represented in the trained policy. |
-| Power-up and nitro usage | Optionally infer item-use decisions if supported by the model outputs. |
-| Story Mode opponents | Reuse the shared inference-enabled opponent controller. |
-| Singleplayer opponents | Reuse the shared inference-enabled opponent controller. |
-
-These entries describe intended coverage, not confirmed features. The actual scope depends on the model, controller integration, and tests.
-
-### Proposed Software Components
-
-| Component | Intended responsibility |
-| --- | --- |
-| OpenVINO Runtime C++ API | Load, compile, and execute a compatible AI model. |
-| Racing-policy model | Convert numerical game-state features into control predictions. |
-| Feature extractor | Read relevant race-state values and build model inputs. |
-| Inference adapter | Manage tensors, inference requests, and outputs. |
-| Control adapter | Validate and translate predictions into existing vehicle controls. |
-| Existing opponent controller | Retain baseline behavior and provide a fallback. |
-
-## Inference Pipeline
-
-The following pipeline is an architectural reference for connecting an AI model to the game.
-
-```text
-Real-Time Game State
-         |
-         v
-Opponent Feature Extraction
-         |
-         v
-Feature Normalization and Input Tensor
-         |
-         v
-OpenVINO Runtime
-         |
-         v
-Compiled Model on Intel CPU
-         |
-         v
-Model Output Tensor
-         |
-         v
-Output Validation and Action Mapping
-         |
-         v
-Opponent Vehicle Controller
-         |
-         v
-Existing Racing Physics and Game State
-```
-
-### 1. Game-State Acquisition
-
-At an opponent decision update, the controller obtains relevant information from the current race. Candidate features include vehicle speed, heading error, lateral track offset, upcoming track curvature, relative opponent positions, and obstacle distance.
-
-Only features that are available in the engine and match the trained model's input specification should be included.
-
-### 2. Feature Processing
-
-The selected numerical features are arranged in a consistent order and normalized using the same preprocessing conventions used during model training. The resulting data is written to an OpenVINO input tensor with the expected element type and shape.
-
-An illustrative input layout is:
-
-```text
-[ speed, heading_error, lateral_offset, track_curvature,
-  opponent_relative_distance, opponent_relative_heading,
-  obstacle_distance ]
-```
-
-The actual tensor names, feature order, units, normalization parameters, and dimensions must come from the deployed model. This example is not a confirmed AnimalKart model contract.
-
-### 3. Model Initialization
-
-A compatible trained racing-policy model is loaded using the OpenVINO C++ Runtime. For the intended Intel CPU deployment, the model is compiled with the `CPU` device target.
-
-Model loading and compilation should occur during initialization rather than repeatedly inside the race update loop. The compiled model and inference requests should be reused throughout gameplay.
-
-A minimal illustrative C++ initialization sequence is:
-
-```cpp
-#include <openvino/openvino.hpp>
-
-ov::Core core;
-auto model = core.read_model(model_path);
-auto compiled_model = core.compile_model(model, "CPU");
-auto infer_request = compiled_model.create_infer_request();
-```
-
-This snippet shows the proposed API usage; it is not extracted from the AnimalKart codebase.
-
-### 4. Runtime Inference
-
-At a configured AI update interval, the inference adapter supplies the feature tensor to the compiled model and executes inference. The resulting output tensor is read and interpreted according to the model's documented output contract.
-
-```cpp
-infer_request.set_input_tensor(input_tensor);
-infer_request.infer();
-auto output_tensor = infer_request.get_output_tensor();
-```
-
-This illustrative sequence assumes a compatible model and a correctly prepared input tensor. Production integration must additionally handle initialization failures, tensor validation, and request ownership.
-
-### 5. Opponent Control Mapping
-
-A racing-policy model could produce numerical steering, acceleration, and braking predictions, with optional additional tactical decisions.
-
-| Example output | Interpretation |
-| --- | --- |
-| Steering | Signed steering adjustment within the engine's accepted range. |
-| Throttle | Requested acceleration level. |
-| Brake | Requested braking level. |
-| Tactical action | Optional item usage or other supported racing decision. |
-
-The control adapter validates all output values, clamps them to legal control ranges, and applies the game's deterministic rules before forwarding the result to the opponent controller.
-
-### 6. Physics and Rendering
-
-The existing engine processes validated control commands through its normal vehicle physics and rendering systems. The next game-state update supplies new observations for subsequent AI decisions, forming a closed-loop control system.
-
-This separation keeps model inference focused on decision-making instead of incorrectly treating the inference toolkit as a replacement for the game engine.
-
-## Runtime Reliability and Performance
-
-The proposed runtime design prioritizes stable frame delivery and predictable opponent behavior.
-
-- Compile the AI model once and reuse the compiled model across race updates.
-- Avoid rebuilding inference objects or allocating unnecessary tensors on every frame.
-- Separate the AI decision update frequency from the physics and rendering update frequency.
-- Use separate inference requests for concurrently active operations, or synchronize shared request access.
-- Evaluate batching or asynchronous inference only when model compatibility and measurements justify it.
-- Reject invalid or non-finite model outputs before applying vehicle controls.
-- Retain the original opponent controller as a fallback when inference is unavailable, fails, or misses a control deadline.
-
-The design is intended to support local inference without a cloud service. Whether it improves latency, frame rate, processor utilization, or opponent behavior must be established through measurements.
-
-## Intel Hardware
-
-The project description reports gameplay testing on the following processor:
-
-| Specification | Details |
-| --- | --- |
-| Processor | Intel Core i7-14650HX |
-| Intended inference device | Intel CPU via OpenVINO Runtime (`CPU`) |
-| Intended deployment | Local, on-device inference |
-| Game implementation | C++ and OpenGL |
-
-Gameplay testing on an Intel processor establishes that the game runs on Intel-powered hardware. It does not by itself establish that OpenVINO inference executes inside the game. A device compilation log and successful inference from an active opponent controller are needed to verify that claim.
-
-## Technical Validation
-
-A complete validation of the reported integration should demonstrate each of the following:
-
-| Check | Required evidence |
-| --- | --- |
-| Runtime linkage | Build configuration or runtime logs showing OpenVINO is linked and initialized. |
-| Model availability | Actual model artifact and documented input/output contract. |
-| CPU compilation | Successful OpenVINO model compilation using the `CPU` device. |
-| Live inference | An inference request executed from the active opponent AI update path. |
-| Control application | A trace showing model outputs affect opponent vehicle controls. |
-| Mode coverage | Successful inference-enabled opponents in Story Mode and Singleplayer. |
-| Opponent coverage | Evidence that all intended opponent-controller variants use the inference path. |
-| Fallback | A race remains playable when the model or inference backend is unavailable. |
-| Performance | Measured inference latency and gameplay frame timings on the test system. |
-
-No AnimalKart-specific inference measurements or test results were provided for this README. Do not interpret the validation targets above as completed tests.
-
-## Project Status
-
-| Feature | Status |
-| --- | --- |
-| AnimalKart branding and simplified menu | Reported implemented |
-| Story Mode and Singleplayer | Available in the described game |
-| 3D racing and existing vehicle physics | Available in the described game |
-| Existing computer-controlled opponents | Available in the described game |
-| Gameplay on Intel Core i7-14650HX | Reported tested |
-| OpenVINO opponent integration | Reported by team; implementation not independently verified |
-| Model-based steering and tactical control | Proposed coverage; verification pending |
-| OpenVINO latency or performance improvements | Not measured in supplied evidence |
-
-## Licensing and Attribution
-
-AnimalKart is a customized derivative of an existing open-source racing game and engine. The project's branding and modifications do not change the ownership of inherited code, tracks, characters, audio, or other assets.
-
-Preserve the applicable upstream copyright notices, license texts, third-party asset credits, and source provenance in the repository's licensing and attribution documentation. Distribute the project in accordance with the applicable licenses. This README is not a replacement for those notices.
+`C++` · `Intel OpenVINO` · `PyTorch` · `OpenGL` · `Bullet Physics` · `Windows x64`
 
 ---
 
-**AnimalKart — 3D arcade racing, animal-themed characters, and a focused singleplayer experience.**
+## Game Overview
+
+AnimalKart delivers an interactive racing experience where players compete across different environments, select their preferred racers, master vehicle mechanics and participate in multiple gameplay challenges.
+
+The game combines traditional arcade racing mechanics with a modular intelligence architecture that supports neural-assisted opponent decision-making.
+
+## Game Modes
+
+| Mode | Experience |
+| --- | --- |
+| Story Mode | Explore an interactive world and progress through racing challenges. |
+| Singleplayer | Customize racers, difficulty levels and racing configurations. |
+| Circuit Racing | Compete against opponents across challenging circuits. |
+| Football | Control karts to pursue the ball and score goals. |
+| Battle Derby | Compete in tactical arena-based challenges. |
+| Follow the Leader | Survive progressive elimination while maintaining competitive positioning. |
+| Grand Prix | Compete across a sequence of racing events. |
+
+## Gameplay Features
+
+- Multiple selectable racers and karts.
+- Adjustable opponent difficulty.
+- Diverse racing environments.
+- Strategic power-ups and nitro boosts.
+- Drifting and dynamic vehicle handling.
+- Real-time collisions and vehicle physics.
+- Intelligent opponent navigation.
+- Story progression and competitive challenges.
+
+## System Architecture
+
+AnimalKart separates gameplay simulation, artificial intelligence and graphics rendering into interconnected subsystems.
+
+```text
+                             ANIMALKART
+                                  |
+         +------------------------+------------------------+
+         |                        |                        |
+   GAME SYSTEMS              AI SYSTEMS             GRAPHICS SYSTEMS
+         |                        |                        |
+  - Input Handling         - Feature Extraction     - 3D Rendering
+  - Race Logic             - Neural Policies        - Track Geometry
+  - Game Modes             - OpenVINO Inference     - Character Models
+  - Progression            - AI Controller          - Lighting
+  - Vehicle Physics                                 - Textures
+  - Collisions                                      - Visual Effects
+         |                        |                        |
+         +------------------------+------------------------+
+                                  |
+                     REAL-TIME GAME EXPERIENCE
+```
+
+The modular architecture preserves the independence of vehicle simulation, rendering and opponent intelligence while allowing neural recommendations to influence gameplay decisions.
+
+## Hybrid Neural Opponent Intelligence
+
+AnimalKart's neural AI subsystem combines classical game intelligence with compact neural policies.
+
+The architecture retains established navigation algorithms, collision avoidance, recovery mechanisms and gameplay rules while introducing learned recommendations for selected opponent decisions.
+
+This hybrid approach allows neural intelligence to complement existing game systems rather than replacing the entire vehicle controller.
+
+### Neural Decision Pipeline
+
+```text
+Real-Time Game Environment
+            |
+Game-State Feature Extraction
+            |
+Normalized Input Tensor
+            |
+Asynchronous Inference Scheduler
+            |
+Intel OpenVINO Runtime
+            |
+Neural Policy Prediction
+            |
+Decision Validation
+            |
+Hybrid Opponent Controller
+            |
+Vehicle Control and Physics
+            |
+Updated Game Environment
+```
+
+Neural recommendations are integrated through existing controller interfaces, keeping vehicle physics and game rules authoritative.
+
+## Game-State Representation
+
+The AI subsystem processes structured numerical information directly from the game engine.
+
+Each opponent is represented using a 48-dimensional feature vector.
+
+| Feature group | Dimensions |
+| --- | ---: |
+| Common vehicle and opponent information | 16 |
+| Gameplay-specific information | 16 |
+| Navigation candidate information | 16 |
+| **Total** | **48** |
+
+The feature representation incorporates vehicle movement, relative opponent positioning, navigation geometry and gameplay context. Four bounded navigation candidates provide potential movement objectives for the neural policy. This numerical representation avoids the computational overhead of processing rendered images and provides direct access to relevant game-state information.
+
+## Neural Network Architecture
+
+AnimalKart defines three specialized neural policy architectures:
+
+- **RacingPolicy** — Circuit navigation and speed recommendations.
+- **SoccerPolicy** — Tactical positioning and football objectives.
+- **BattlePolicy** — Arena positioning and competitive navigation.
+
+Each policy uses a compact feed-forward neural network architecture:
+
+```text
+Input Layer (48 Numerical Features)
+            |
+Dense Layer - 128 -> ReLU Activation
+            |
+Dense Layer - 64  -> ReLU Activation
+            |
+Dense Layer - 32  -> ReLU Activation
+            |
+      +-----+-----+
+      |           |
+Navigation     Speed
+Head           Head
+(5 Outputs)    (1 Output)
+```
+
+The navigation head evaluates four candidate objectives and a classical fallback option. The speed head provides a bounded target-speed recommendation for compatible racing controllers. The compact architecture is designed for latency-sensitive inference within an interactive game environment.
+
+## Intel OpenVINO Integration
+
+Intel OpenVINO provides the neural inference backend for AnimalKart's hybrid AI architecture. The integration is implemented through a native C++ inference subsystem with an independently loaded OpenVINO backend.
+
+### Inference Architecture
+
+```text
+Neural Policy Model
+        |
+OpenVINO Model Representation
+        |
+Device-Specific Compilation
+        |
+Reusable Inference Requests
+        |
+Batched Opponent Features
+        |
+Neural Decision Outputs
+```
+
+The backend architecture supports:
+
+- Device-specific model compilation.
+- Shared compiled neural models.
+- Reusable inference requests.
+- Dynamic multi-opponent batching.
+- CPU and compatible Intel GPU execution.
+- Asynchronous inference scheduling.
+- Runtime model compatibility checks.
+- Classical AI fallback.
+
+OpenVINO handles neural model execution, while the existing game engine remains responsible for simulation, physics and rendering.
+
+### Dynamic Runtime Isolation
+
+The OpenVINO backend is organized as a separate shared library:
+
+`animalkart_openvino.dll`
+
+A versioned runtime interface connects the backend to the main game executable. This separation is designed to preserve classical gameplay when the optional inference backend or required model artifacts are unavailable.
+
+### Asynchronous AI Processing
+
+AnimalKart separates neural inference scheduling from the main gameplay simulation:
+
+```text
+MAIN GAME THREAD                       INFERENCE WORKER
+
+Capture Game State ------------------> Prepare Input Tensor
+       |                                      |
+Continue Simulation                    OpenVINO Inference
+       |                                      |
+Vehicle Physics  <-------------------- Completed Prediction
+       |
+Graphics Rendering
+```
+
+The inference scheduler processes immutable numerical snapshots rather than directly accessing mutable game objects. Completed recommendations are associated with their corresponding opponents and race states before being consumed by the gameplay controller. The architecture includes bounded scheduling, latest-state replacement and stale-prediction handling to prevent unnecessary accumulation of outdated inference requests.
+
+### Multi-Opponent Inference
+
+Multiple opponents can share a compiled neural policy instead of maintaining independent model instances:
+
+```text
+Opponent 1 ----+
+Opponent 2 ----+
+Opponent 3 ----+---> Batched Tensor [N, 48] ---> OpenVINO ---> Individual Decisions
+Opponent 4 ----+
+Opponent N ----+
+```
+
+The batching system groups opponents according to their gameplay policy and maintains explicit mappings between tensor rows and opponent identifiers. This design aims to reduce redundant model resources and inference-management overhead.
+
+## Performance-Oriented Engineering
+
+Real-time games must balance artificial intelligence, physics, game logic and graphics rendering within limited processing budgets. AnimalKart's neural subsystem is designed around the following optimization mechanisms:
+
+| Optimization | Engineering purpose |
+| --- | --- |
+| Asynchronous inference | Reduce inference-related blocking of the gameplay thread. |
+| Shared compiled models | Avoid redundant model initialization. |
+| Multi-opponent batching | Process compatible opponent workloads together. |
+| Tensor reuse | Reduce repeated memory allocation. |
+| Bounded scheduling | Prevent accumulation of outdated AI requests. |
+| Configurable decision frequency | Balance opponent responsiveness and computational cost. |
+| Hardware-aware execution | Select suitable supported inference devices. |
+| FP16 and INT8 tooling | Enable exploration of reduced-precision model optimization. |
+| Classical fallback | Preserve established opponent behavior when neural recommendations are unavailable. |
+
+These mechanisms target lower AI processing overhead and improved frame-time consistency, particularly when opponent decision-making contributes to the main-thread workload. Actual performance depends on the deployed models, hardware configuration, opponent count and rendering workload.
+
+## Machine Learning Pipeline
+
+AnimalKart includes an offline imitation-learning pipeline that uses the existing classical opponent controllers as expert teachers:
+
+```text
+Classical AI Opponents
+        |
+Gameplay Telemetry
+        |
+Expert Decision Collection
+        |
+Feature Engineering
+        |
+Training Dataset
+        |
+PyTorch Neural Policy
+        |
+ONNX Export
+        |
+OpenVINO Model Conversion
+        |
+Neural Policy Deployment
+```
+
+The training utilities cover:
+
+- Gameplay telemetry collection.
+- Dataset preparation.
+- Mode-specific policy training.
+- Model evaluation.
+- ONNX export.
+- OpenVINO model conversion.
+- Optional post-training quantization.
+- Inference benchmarking.
+
+Training and model preparation are performed separately from the native game runtime. Python and PyTorch are not required for normal gameplay.
+
+## Gameplay AI Integration
+
+| Gameplay system | Neural integration |
+| --- | --- |
+| Circuit Racing | Navigation candidate selection and bounded speed recommendations. |
+| Follow the Leader | Racing policy integration with existing elimination rules. |
+| Grand Prix | Shared racing intelligence across compatible events. |
+| Football | Tactical objective selection with existing arena navigation. |
+| Battle Derby | Opponent-relative tactical positioning. |
+| Story Mode | Corresponding opponent policies within compatible challenges. |
+
+The existing controllers retain responsibility for emergency collision handling, navigation constraints, item usage, drifting, recovery and game-specific rules.
+
+## Decision Validation
+
+Neural recommendations pass through a validation layer before influencing vehicle behavior:
+
+```text
+Neural Recommendation
+        |
+Prediction Validation -> Navigation Constraints -> Current Gameplay Conditions
+                                  |
+                       +----------+----------+
+                       |                     |
+                     Valid                Invalid
+                       |                     |
+               Apply AI Decision     Classical Fallback
+```
+
+The validation architecture accounts for invalid numerical outputs, outdated predictions, incompatible models, invalid navigation candidates and race lifecycle changes.
+
+## Technology Stack
+
+| Component | Technology |
+| --- | --- |
+| Core development | C++ |
+| AI inference | Intel OpenVINO C++ Runtime |
+| Neural network development | PyTorch |
+| Model interchange | ONNX |
+| Model optimization | OpenVINO and NNCF |
+| Graphics | OpenGL / Vulkan |
+| Vehicle physics | Bullet Physics |
+| Build system | CMake |
+| Windows compiler | Microsoft Visual C++ |
+| Offline ML utilities | Python |
+| Target platform | Windows x64 |
+
+## Project Structure
+
+```text
+AnimalKart/
+|
++-- src/
+|   +-- ai/
+|   |   +-- neural/
+|   |       +-- Feature Extraction
+|   |       +-- Neural Policies
+|   |       +-- OpenVINO Backend
+|   |       +-- Inference Scheduler
+|   |       +-- Decision Validation
+|   |       +-- Telemetry
+|   |       +-- Performance Profiling
+|   +-- karts/
+|   +-- modes/
+|   +-- physics/
+|   +-- graphics/
++-- data/
+|   +-- ai/
+|   |   +-- config.json
+|   |   +-- feature_schema.json
+|   |   +-- models/
+|   +-- Game Assets
++-- tools/
+|   +-- neural_ai/
+|       +-- Training
+|       +-- Dataset Preparation
+|       +-- Model Export
+|       +-- Quantization
+|       +-- Benchmarking
+|       +-- Runtime Packaging
++-- CMakeLists.txt
++-- run_animalkart.bat
++-- README.md
+```
+
+## Download and Play
+
+AnimalKart is distributed as a portable Windows game package.
+
+[Download AnimalKart](https://drive.google.com/drive/folders/1nYR4osQgqR56ecBwv3wpH5AzTaMXEa9e?usp=sharing)
+
+### Installation
+
+1. Download the AnimalKart ZIP package.
+2. Extract the archive.
+3. Open the extracted game directory.
+4. Run `run_animalkart.bat`.
+5. Select **Story Mode** or **Singleplayer** and start racing.
+
+## Developer Setup
+
+The source repository supports classical gameplay builds and optional OpenVINO-enabled builds.
+
+### Development Requirements
+
+- Windows x64.
+- Visual Studio 2022 with C++ development tools.
+- CMake.
+- Intel OpenVINO Runtime SDK for neural-enabled builds.
+- Python 3.9 or later for offline machine learning utilities.
+
+The OpenVINO backend can be enabled using the CMake configuration option:
+
+```cmake
+ENABLE_OPENVINO_AI=ON
+```
+
+Neural execution requires compatible trained policy models, model metadata and the corresponding runtime libraries. These artifacts are generated through the included training, conversion and packaging pipeline (compilation, model training, conversion, and benchmarking have not yet been pre-executed in this source repository).
+
+Detailed development instructions are available in:
+
+- [`ANIMALKART_OPENVINO_IMPLEMENTATION.md`](ANIMALKART_OPENVINO_IMPLEMENTATION.md)
+- [`tools/neural_ai/README.md`](tools/neural_ai/README.md)
+- [`data/ai/README.md`](data/ai/README.md)
+
+## Engineering Philosophy
+
+AnimalKart follows a modular approach to real-time gaming intelligence:
+
+Preserve reliable game mechanics. Introduce learned intelligence where appropriate. Optimize inference without compromising gameplay.
+
+By combining classical navigation, neural policies, hardware-aware inference and real-time simulation, AnimalKart explores a practical approach to integrating modern AI technology into interactive gaming environments.
+
+## Licenses and Acknowledgements
+
+AnimalKart incorporates open-source technologies and game components. Applicable upstream licenses, asset attributions and third-party notices are retained within the project (`COPYING` and `data/CREDITS`).
+
+---
+
+**AnimalKart**
+*Race. Explore. Compete. Survive.*
